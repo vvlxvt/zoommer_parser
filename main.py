@@ -1,4 +1,7 @@
 from datetime import date
+
+import requests
+
 from config import ZoommerAPI
 from db_conn import ConnectionDB
 from zoommer_class import Products
@@ -15,6 +18,14 @@ def main():
 
         try:
             choice = int(input(">> "))
+        except ValueError:
+            print("Please enter a valid number.")
+            continue
+        except EOFError:
+            # stdin закрыт, вводить больше нечего
+            break
+
+        try:
             if choice == 0:
                 break
             if not (1 <= choice <= len(Products.CATS)):
@@ -48,12 +59,18 @@ def main():
                         .filter_by(id=product_id)
                         .first()
                     )
-                    if product is not None and product.price != d.get("price"):
+                    new_price = d.get("price")
+                    # Пустая цена от API не должна затирать известную
+                    if (
+                        product is not None
+                        and new_price is not None
+                        and product.price != new_price
+                    ):
                         print(
                             f"!New Price! {str(product.name)[:30]} was "
-                            f"{product.price} becomes {d.get('price')}"
+                            f"{product.price} becomes {new_price}"
                         )
-                        product.price = d.get("price")
+                        product.price = new_price
                         product.date_field = date.today()
                         session.merge(product)
                         session.commit()
@@ -63,7 +80,7 @@ def main():
                                 "id": product_id,
                                 "date_field": date.today(),
                                 "name": d.get("name"),
-                                "price": d.get("price"),
+                                "price": new_price,
                             }
                         )
 
@@ -73,8 +90,8 @@ def main():
                     f"Inserted: {inserted}, Updated: {updated}"
                 )
 
-        except ValueError:
-            print("Please enter a valid number.")
+        except requests.RequestException as e:
+            print(f"API request failed: {e}")
         except Exception as e:
             print(f"An error occurred: {e}")
 

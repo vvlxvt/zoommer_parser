@@ -2,6 +2,8 @@ from config import ZoommerAPI
 
 
 class Products:
+    PAGE_SIZE = 300
+
     CATS = {
         "Headset buds": "846",
         "Mobile phones": "855",
@@ -21,28 +23,16 @@ class Products:
         self.api = api
         cat_keys = list(self.CATS.keys())
         self.category_name = cat_keys[selection_index - 1]
-        category_id = self.CATS[self.category_name]
-
-        self.params = {
-            "Page": "1",
-            "pageSize": 20,
-            "Limit": "300",
-            "MinPrice": 50,
-            "MaxPrice": 5000,
-            "NotInStock": "true",
-            "CategoryId": category_id,
-        }
 
     def fetch_filtered_data(self) -> list:
         products = []
+        received = 0
         page = 1
         while True:
             params = {
                 "Page": str(page),
-                "pageSize": 20,
-                "Limit": "300",
-                "MinPrice": 50,
-                "MaxPrice": 5000,
+                # Размер страницы задаёт Limit, параметр pageSize API игнорирует
+                "Limit": str(self.PAGE_SIZE),
                 "NotInStock": "true",
                 "CategoryId": self.CATS[self.category_name],
             }
@@ -54,8 +44,12 @@ class Products:
                 extracted = self._extract_product(p)
                 if extracted:  # skip items without id
                     products.append(extracted)
-            # Останавливаемся, если передано меньше страницы, чем pageSize
-            if len(page_products) < 20:
+            received += len(page_products)
+            total = response.get("productsCount")
+            if total is not None:
+                if received >= total:
+                    break
+            elif len(page_products) < self.PAGE_SIZE:
                 break
             page += 1
         return products
