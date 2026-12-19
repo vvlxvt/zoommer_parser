@@ -4,7 +4,8 @@ This script exercises the refactored architecture with a mocked API:
   1. DB model factory + table creation
   2. Session-based read-modify-write upsert
   3. Pagination + defensive extraction
-  4. Menu loop: price updates, empty prices, API errors, closed stdin
+  4. Price history: backfill, changes, products shared by categories
+  5. Menu loop: price updates, empty prices, API errors, closed stdin
 """
 
 import sys
@@ -16,6 +17,7 @@ if str(ROOT) not in sys.path:
 
 import contextlib  # noqa: E402
 import io  # noqa: E402
+from datetime import date  # noqa: E402
 from unittest import mock  # noqa: E402
 
 import requests  # noqa: E402
@@ -99,6 +101,49 @@ def _test_pagination():
         assert not {"MinPrice", "MaxPrice"} & set(api.calls[0][1])
 
 
+def _test_history():
+    db = ConnectionDB("sqlite:///:memory:")
+    cats = ["Laptops", "Tablets", "Blades"]  # Blades has no table yet
+
+    def history(product_id):
+        with db.SessionLocal() as session:
+            rows = (
+                session.query(db_model.PriceHistory)
+                .filter_by(product_id=product_id)
+                .order_by(db_model.PriceHistory.index)
+            )
+            return [(r.price, r.date_field) for r in rows]
+
+    # Database created before price_history existed
+    old, newer, today = date(2026, 1, 1), date(2026, 2, 1), date.today()
+    for cat, rows in {
+        "Laptops": [(1, 100.0, newer), (2, 50.0, old)],
+        "Tablets": [(1, 120.0, old), (2, 50.0, newer)],
+    }.items():
+        db.init_db(cat)
+        with db.SessionLocal.begin() as session:
+            for product_id, price, day in rows:
+                session.add(
+                    db.Item(id=product_id, name="X", price=price, date_field=day)
+                )
+
+    db.init_history(cats)
+    db.init_history(cats)  # backfill must run only once
+    assert history(1) == [(120.0, old), (100.0, newer)]
+    assert history(2) == [(50.0, old)]
+
+    # The same change seen through two categories is recorded once
+    for cat in ("Laptops", "Tablets"):
+        db.init_db(cat)
+        db.upsert_products([{"id": 1, "name": "X", "price": 90.0}])
+    assert history(1) == [(120.0, old), (100.0, newer), (90.0, today)]
+
+    # An empty price is ignored; a return to an earlier price is recorded
+    db.upsert_products([{"id": 1, "name": "X", "price": None}])
+    db.upsert_products([{"id": 1, "name": "X", "price": 100.0}])
+    assert [price for price, _ in history(1)] == [120.0, 100.0, 90.0, 100.0]
+
+
 def _test_menu():
     db = ConnectionDB("sqlite:///:memory:")
 
@@ -134,14 +179,17 @@ def _test():
     db = ConnectionDB("sqlite:///:memory:")
     db.Item = model
     model.__table__.create(bind=db.engine, checkfirst=True)
+    db.init_history([])
 
     sample = [{"id": 1, "name": "a" * 80, "price": 100.0}]
-    inserted, updated = db.upsert_products(sample)
-    assert (inserted, updated) == (1, 0), (inserted, updated)
+    assert db.upsert_products(sample) == (1, [])
 
-    # Re-insert same id -> should be an update
-    inserted, updated = db.upsert_products(sample)
-    assert (inserted, updated) == (0, 1), (inserted, updated)
+    # Same id and price -> nothing changes
+    assert db.upsert_products(sample) == (0, [])
+
+    # Same id, new price -> update
+    sample[0]["price"] = 90.0
+    assert db.upsert_products(sample) == (0, [("a" * 80, 100.0, 90.0)])
 
     # 3. Defensive extraction via mocked API (single short page -> no pagination)
     page1 = {
@@ -162,11 +210,12 @@ def _test():
     assert data[1] == {"id": 2, "name": "Headset 2", "price": 200.0}
 
     _test_pagination()
+    _test_history()
     _test_menu()
 
     print("SMOKE TEST OK")
     print(f"  API calls: {len(api.calls)}")
-    print(f"  DB upsert test: inserted=1 updated=0 (repeat: inserted=0 updated=1)")
+    print("  DB upsert test: insert, repeat and price change")
 
 
 if __name__ == "__main__":

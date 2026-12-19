@@ -1,7 +1,7 @@
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, inspect
 from sqlalchemy.orm import sessionmaker
 from datetime import date
-from db_model import get_item_model
+from db_model import PriceHistory, get_item_model
 
 
 class ConnectionDB:
@@ -41,15 +41,62 @@ class ConnectionDB:
             session.merge(product)
             session.commit()
 
-    def upsert_products(self, products: list[dict]) -> tuple[int, int]:
+    def init_history(self, categories):
         """
-        Вставляет новые записи и обновляет существующие одним транзакционным пулом.
-        Возвращает (количество_вставленных, количество_обновлённых).
+        Создаёт таблицу истории цен. Если она пуста, переносит в неё
+        текущие цены из уже существующих таблиц категорий.
         """
-        session = self.SessionLocal()
+        PriceHistory.__table__.create(bind=self.engine, checkfirst=True)
+        with self.SessionLocal() as session:
+            if session.query(PriceHistory).first() is not None:
+                return
+            existing_tables = set(inspect(self.engine).get_table_names())
+            rows = []
+            for category in categories:
+                model = get_item_model(category)
+                if model.__tablename__ in existing_tables:
+                    rows += session.query(
+                        model.date_field, model.id, model.price
+                    ).filter(model.price.is_not(None))
+            last_prices = {}
+            for day, product_id, price in sorted(tuple(r) for r in rows):
+                if last_prices.get(product_id) != price:
+                    last_prices[product_id] = price
+                    session.add(
+                        PriceHistory(
+                            product_id=product_id, price=price, date_field=day
+                        )
+                    )
+            session.commit()
+
+    @staticmethod
+    def _record_price(session, product_id, price):
+        """Добавляет цену в историю, если она отличается от последней."""
+        last = (
+            session.query(PriceHistory)
+            .filter_by(product_id=product_id)
+            .order_by(PriceHistory.index.desc())
+            .first()
+        )
+        if last is None or last.price != price:
+            session.add(
+                PriceHistory(
+                    product_id=product_id, price=price, date_field=date.today()
+                )
+            )
+
+    def upsert_products(
+        self, products: list[dict]
+    ) -> tuple[int, list[tuple[str, float, float]]]:
+        """
+        Вставляет новые товары, обновляет изменившиеся цены и пишет историю
+        цен одной транзакцией. Записи без id, названия или цены пропускаются,
+        поэтому пустая цена от API не затирает известную.
+        Возвращает (количество_вставленных, [(название, старая, новая цена)]).
+        """
         inserted = 0
-        updated = 0
-        try:
+        changes = []
+        with self.SessionLocal.begin() as session:
             for item in products:
                 item_id = item.get("id")
                 name = item.get("name")
@@ -58,33 +105,25 @@ class ConnectionDB:
                 if item_id is None or name is None or price is None:
                     continue
 
-                existing = (
-                    session.query(self.Item)
-                    .filter_by(id=item_id)
-                    .first()
-                )
-                if existing is not None:
-                    existing.name = name[:80]
+                existing = session.query(self.Item).filter_by(id=item_id).first()
+                if existing is None:
+                    session.add(
+                        self.Item(
+                            id=item_id,
+                            date_field=date.today(),
+                            name=name[:80],
+                            price=price,
+                        )
+                    )
+                    inserted += 1
+                elif existing.price != price:
+                    changes.append((existing.name, existing.price, price))
                     existing.price = price
                     existing.date_field = date.today()
-                    updated += 1
-                else:
-                    record = self.Item(
-                        id=item_id,
-                        date_field=date.today(),
-                        name=name[:80],
-                        price=price,
-                    )
-                    session.add(record)
-                    inserted += 1
-            session.commit()
-        except Exception:
-            session.rollback()
-            raise
-        finally:
-            session.close()
 
-        return inserted, updated
+                self._record_price(session, item_id, price)
+
+        return inserted, changes
 
     def upload_from_base(self, cat: str, id: int):
         session = self.get_session()
