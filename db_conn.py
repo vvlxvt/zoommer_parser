@@ -85,16 +85,22 @@ class ConnectionDB:
                 )
             )
 
+    def is_empty(self) -> bool:
+        """Проверяет, что в таблице текущей категории ещё нет товаров."""
+        with self.SessionLocal() as session:
+            return session.query(self.Item.id).first() is None
+
     def upsert_products(
         self, products: list[dict]
-    ) -> tuple[int, list[tuple[int, str, float, float]]]:
+    ) -> tuple[list[tuple[int, str, float]], list[tuple[int, str, float, float]]]:
         """
         Вставляет новые товары, обновляет изменившиеся цены и пишет историю
         цен одной транзакцией. Записи без id, названия или цены пропускаются,
         поэтому пустая цена от API не затирает известную.
-        Возвращает (количество_вставленных, [(id, название, старая, новая цена)]).
+        Возвращает ([(id, название, цена)] новых товаров,
+        [(id, название, старая, новая цена)] изменившихся).
         """
-        inserted = 0
+        inserted = []
         changes = []
         with self.SessionLocal.begin() as session:
             for item in products:
@@ -115,7 +121,7 @@ class ConnectionDB:
                             price=price,
                         )
                     )
-                    inserted += 1
+                    inserted.append((item_id, name[:80], price))
                 elif existing.price != price:
                     changes.append((item_id, existing.name, existing.price, price))
                     existing.price = price

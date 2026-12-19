@@ -152,13 +152,31 @@ def _test_menu():
         with db.SessionLocal() as session:
             return session.query(db.Item).filter_by(id=1).one().price
 
-    _run_menu(StubAPI(price=100.0), db, ["1", "0"])
+    out = _run_menu(StubAPI(price=100.0), db, ["1", "0"])
+    assert "New Item" not in out, "the first load prints only the total"
+    assert "Inserted: 1, Updated: 0" in out
     assert stored_price() == 100.0
     _run_menu(StubAPI(price=None), db, ["1", "0"])
     assert stored_price() == 100.0, "empty price must not overwrite a known one"
     out = _run_menu(StubAPI(price=90.0), db, ["1", "0"])
     assert stored_price() == 90.0
     assert "[1] X was 100.0 becomes 90.0" in out
+
+    # Products that appear later are listed and marked as new
+    api = FakeZoommerAPI(
+        [
+            {
+                "products": [
+                    {"id": 1, "name": "X", "price": 90.0},
+                    {"id": 2, "name": "Y", "price": 70.0},
+                ]
+            }
+        ]
+    )
+    out = _run_menu(api, db, ["1", "0"])
+    assert "+New Item! [2] Y costs 70.0" in out
+    assert out.count("New Item") == 1 and "New Price" not in out
+    assert "New Item" not in _run_menu(api, db, ["1", "0"])
 
     error = requests.exceptions.JSONDecodeError("bad json", "", 0)
     out = _run_menu(StubAPI(error=error), db, ["1", "0"])
@@ -215,14 +233,14 @@ def _test():
     db.init_history([])
 
     sample = [{"id": 1, "name": "a" * 80, "price": 100.0}]
-    assert db.upsert_products(sample) == (1, [])
+    assert db.upsert_products(sample) == ([(1, "a" * 80, 100.0)], [])
 
     # Same id and price -> nothing changes
-    assert db.upsert_products(sample) == (0, [])
+    assert db.upsert_products(sample) == ([], [])
 
     # Same id, new price -> update
     sample[0]["price"] = 90.0
-    assert db.upsert_products(sample) == (0, [(1, "a" * 80, 100.0, 90.0)])
+    assert db.upsert_products(sample) == ([], [(1, "a" * 80, 100.0, 90.0)])
 
     # 3. Defensive extraction via mocked API (single short page -> no pagination)
     page1 = {

@@ -8,7 +8,7 @@ CLI tool that fetches Zoommer.ge products by category and brand and stores them 
 - Fetch products from Zoommer.ge API
 - Save to SQLite (zoommer.db) with SQLAlchemy
 - Update existing items when price changes
-- Console notice on price change
+- Console notice on price changes and new products
 - Price history in the `price_history` table, with a menu item to search and view it
 
 ## Tech Stack

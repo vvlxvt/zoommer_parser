@@ -88,13 +88,18 @@ def main():
             db.init_history(Products.CATS)
             db.init_db(category)
 
+            first_load = db.is_empty()
             inserted, changes = db.upsert_products(data)
             for product_id, name, old_price, new_price in changes:
                 print(
                     f"!New Price! [{product_id}] {name[:30]} was "
                     f"{old_price} becomes {new_price}"
                 )
-            print(f"Inserted: {inserted}, Updated: {len(changes)}")
+            # При первой загрузке категории новые все товары, список не нужен
+            if not first_load:
+                for product_id, name, price in inserted:
+                    print(f"+New Item! [{product_id}] {name[:60]} costs {price}")
+            print(f"Inserted: {len(inserted)}, Updated: {len(changes)}")
 
         except EOFError:
             break
