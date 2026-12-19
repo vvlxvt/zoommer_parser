@@ -6,6 +6,7 @@ This script exercises the refactored architecture with a mocked API:
   3. Pagination + defensive extraction
   4. Price history: backfill, changes, products shared by categories
   5. Menu loop: price updates, empty prices, API errors, closed stdin
+  6. Price history menu: search by id and name
 """
 
 import sys
@@ -157,7 +158,7 @@ def _test_menu():
     assert stored_price() == 100.0, "empty price must not overwrite a known one"
     out = _run_menu(StubAPI(price=90.0), db, ["1", "0"])
     assert stored_price() == 90.0
-    assert "was 100.0 becomes 90.0" in out
+    assert "[1] X was 100.0 becomes 90.0" in out
 
     error = requests.exceptions.JSONDecodeError("bad json", "", 0)
     out = _run_menu(StubAPI(error=error), db, ["1", "0"])
@@ -167,6 +168,38 @@ def _test_menu():
 
     # A closed stdin must end the loop instead of spinning forever
     _run_menu(StubAPI(), db, [EOFError()])
+
+
+def _test_history_menu():
+    db = ConnectionDB("sqlite:///:memory:")
+    db.init_history([])
+    db.init_db("Laptops")
+    for price in (200.0, 150.0):
+        db.upsert_products(
+            [
+                {"id": 11, "name": "Asus Vivobook 15", "price": price},
+                {"id": 12, "name": "Asus Zenbook 100%", "price": 300.0},
+            ]
+        )
+
+    choice = str(len(main.Products.CATS) + 1)
+
+    def run(*inputs):
+        return _run_menu(StubAPI(), db, [choice, *inputs, "0"])
+
+    for out in (run("11"), run("BOOK asus", "11"), run("vivo")):
+        assert "Asus Vivobook 15 (id 11)" in out
+        assert "200.00\n" in out
+        assert "150.00  -50.00 (-25.0%)" in out
+    out = run("asus", "")
+    assert "     11  Asus Vivobook 15" in out and "     12  Asus Zenbook" in out
+    assert "Found: 2" in out and "(id " not in out
+    assert out.index("Vivobook") < out.index("Zenbook"), "changed items go first"
+    assert "(id 12)" in run("%")  # wildcards are matched literally
+    assert "not in the search results" in run("asus", "999")
+    for query in ("", "nokia", "999"):
+        assert "No products found in the database" in run(query)
+    assert "error" not in _run_menu(StubAPI(), db, [choice, EOFError()])
 
 
 def _test():
@@ -189,7 +222,7 @@ def _test():
 
     # Same id, new price -> update
     sample[0]["price"] = 90.0
-    assert db.upsert_products(sample) == (0, [("a" * 80, 100.0, 90.0)])
+    assert db.upsert_products(sample) == (0, [(1, "a" * 80, 100.0, 90.0)])
 
     # 3. Defensive extraction via mocked API (single short page -> no pagination)
     page1 = {
@@ -212,6 +245,7 @@ def _test():
     _test_pagination()
     _test_history()
     _test_menu()
+    _test_history_menu()
 
     print("SMOKE TEST OK")
     print(f"  API calls: {len(api.calls)}")

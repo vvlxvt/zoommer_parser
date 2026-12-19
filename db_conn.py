@@ -1,4 +1,4 @@
-from sqlalchemy import create_engine, inspect
+from sqlalchemy import create_engine, func, inspect
 from sqlalchemy.orm import sessionmaker
 from datetime import date
 from db_model import PriceHistory, get_item_model
@@ -87,12 +87,12 @@ class ConnectionDB:
 
     def upsert_products(
         self, products: list[dict]
-    ) -> tuple[int, list[tuple[str, float, float]]]:
+    ) -> tuple[int, list[tuple[int, str, float, float]]]:
         """
         Вставляет новые товары, обновляет изменившиеся цены и пишет историю
         цен одной транзакцией. Записи без id, названия или цены пропускаются,
         поэтому пустая цена от API не затирает известную.
-        Возвращает (количество_вставленных, [(название, старая, новая цена)]).
+        Возвращает (количество_вставленных, [(id, название, старая, новая цена)]).
         """
         inserted = 0
         changes = []
@@ -117,13 +117,65 @@ class ConnectionDB:
                     )
                     inserted += 1
                 elif existing.price != price:
-                    changes.append((existing.name, existing.price, price))
+                    changes.append((item_id, existing.name, existing.price, price))
                     existing.price = price
                     existing.date_field = date.today()
 
                 self._record_price(session, item_id, price)
 
         return inserted, changes
+
+    def find_products(self, categories, query: str) -> list[tuple[int, str, int]]:
+        """
+        Ищет товары во всех категориях по id или по словам из названия.
+        Возвращает [(id, название, число записей в истории)], сначала товары
+        с наибольшим числом изменений цены.
+        """
+        words = query.split()
+        if not words:
+            return []
+        existing_tables = set(inspect(self.engine).get_table_names())
+        models = [
+            model
+            for model in map(get_item_model, categories)
+            if model.__tablename__ in existing_tables
+        ]
+        with self.SessionLocal() as session:
+
+            def search(condition):
+                found = {}
+                for model in models:
+                    rows = session.query(model.id, model.name)
+                    found.update(tuple(r) for r in rows.filter(*condition(model)))
+                return found
+
+            found = {}
+            if query.strip().isdecimal():
+                found = search(lambda m: [m.id == int(query)])
+            if not found:
+                found = search(
+                    lambda m: [m.name.icontains(w, autoescape=True) for w in words]
+                )
+            counts = dict(
+                tuple(r)
+                for r in session.query(
+                    PriceHistory.product_id, func.count()
+                ).group_by(PriceHistory.product_id)
+            )
+        return sorted(
+            ((id_, name, counts.get(id_, 0)) for id_, name in found.items()),
+            key=lambda p: (-p[2], p[1]),
+        )
+
+    def get_history(self, product_id: int) -> list[tuple[date, float]]:
+        """Возвращает историю цен товара от старых к новым."""
+        with self.SessionLocal() as session:
+            rows = (
+                session.query(PriceHistory.date_field, PriceHistory.price)
+                .filter_by(product_id=product_id)
+                .order_by(PriceHistory.index)
+            )
+            return [tuple(r) for r in rows]
 
     def upload_from_base(self, cat: str, id: int):
         session = self.get_session()
